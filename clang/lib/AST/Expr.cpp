@@ -1715,6 +1715,16 @@ UnaryExprOrTypeTraitExpr::UnaryExprOrTypeTraitExpr(
   setDependence(computeDependence(this));
 }
 
+unsigned int UnaryExprOrTypeTraitExpr::getBitWidthValue(const ASTContext &Ctx) const {
+  assert(getKind() == UETT_BitWidth);
+
+  if (!isArgumentType())
+    if (const FieldDecl *FD = getArgumentExpr()->getSourceBitField())
+      return FD->getBitWidthValue();
+
+  return Ctx.getIntWidth(getTypeOfArgument());
+}
+
 MemberExpr::MemberExpr(Expr *Base, bool IsArrow, SourceLocation OperatorLoc,
                        NestedNameSpecifierLoc QualifierLoc,
                        SourceLocation TemplateKWLoc, ValueDecl *MemberDecl,

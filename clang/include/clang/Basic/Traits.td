@@ -465,6 +465,11 @@ def IsBitwiseCloneable : UnaryTrait {
   let KeyFlags = [KEYALL];
 }
 
+def BitWidth : UnaryExprOrTypeTrait {
+  let Spelling = "__builtin_bit_width";
+  let KeyFlags = [KEYALL];
+}
+
 def StructuredBindingSize : UnaryTrait {
   let Spelling = "__builtin_structured_binding_size";
 }

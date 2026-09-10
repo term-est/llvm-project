@@ -2701,6 +2701,8 @@ public:
     return isArgumentType() ? getArgumentType() : getArgumentExpr()->getType();
   }
 
+  unsigned getBitWidthValue(const ASTContext &Ctx) const;
+
   SourceLocation getOperatorLoc() const { return OpLoc; }
   void setOperatorLoc(SourceLocation L) { OpLoc = L; }
 

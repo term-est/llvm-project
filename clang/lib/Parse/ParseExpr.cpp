@@ -1221,6 +1221,7 @@ Parser::ParseCastExpression(CastParseKind ParseKind, bool isAddressOfOperand,
   case tok::kw___builtin_omp_required_simd_align:
   case tok::kw___builtin_vectorelements:
   case tok::kw__Countof:
+  case tok::kw___builtin_bit_width:
     if (NotPrimaryExpression)
       *NotPrimaryExpression = true;
     AllowSuffix = false;
@@ -2086,7 +2087,8 @@ Parser::ParseExprAfterUnaryExprOrTypeTrait(const Token &OpTok,
                        tok::kw___datasizeof, tok::kw___alignof, tok::kw_alignof,
                        tok::kw__Alignof, tok::kw_vec_step,
                        tok::kw___builtin_omp_required_simd_align,
-                       tok::kw___builtin_vectorelements, tok::kw__Countof) &&
+                       tok::kw___builtin_vectorelements, tok::kw__Countof,
+                       tok::kw___builtin_bit_width) &&
          "Not a typeof/sizeof/alignof/vec_step expression!");
 
   ExprResult Operand;
@@ -2221,7 +2223,8 @@ ExprResult Parser::ParseUnaryExprOrTypeTraitExpression() {
   assert(Tok.isOneOf(tok::kw_sizeof, tok::kw___datasizeof, tok::kw___alignof,
                      tok::kw_alignof, tok::kw__Alignof, tok::kw_vec_step,
                      tok::kw___builtin_omp_required_simd_align,
-                     tok::kw___builtin_vectorelements, tok::kw__Countof) &&
+                     tok::kw___builtin_vectorelements, tok::kw__Countof,
+                     tok::kw___builtin_bit_width) &&
          "Not a sizeof/alignof/vec_step expression!");
   Token OpTok = Tok;
   ConsumeToken();
@@ -2320,6 +2323,8 @@ ExprResult Parser::ParseUnaryExprOrTypeTraitExpression() {
     if (!getLangOpts().C2y)
       Diag(OpTok, diag::ext_c2y_feature) << OpTok.getName();
     break;
+  case tok::kw___builtin_bit_width:
+    ExprKind = UETT_BitWidth;
   default:
     break;
   }

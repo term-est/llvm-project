@@ -3892,6 +3892,9 @@ ScalarExprEmitter::VisitUnaryExprOrTypeTraitExpr(
   } else if (E->getKind() == UETT_VectorElements) {
     auto *VecTy = cast<llvm::VectorType>(ConvertType(E->getTypeOfArgument()));
     return Builder.CreateElementCount(CGF.SizeTy, VecTy->getElementCount());
+  } else if (E->getKind() == UETT_BitWidth) {
+    return CGF.Builder.get Size(
+        static_cast<uint64_t>(E->getBitWidthValue(CGF.getContext())));
   }
 
   // If this isn't sizeof(vla), the result must be constant; use the constant

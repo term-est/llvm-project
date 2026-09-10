@@ -19650,7 +19650,8 @@ bool IntExprEvaluator::VisitUnaryExprOrTypeTraitExpr(
       return Success(
           GetAlignOfExpr(Info.Ctx, E->getArgumentExpr(), E->getKind()), E);
   }
-
+  case UETT_BitWidth:
+    return Success(E->getBitWidthValue(Info.Ctx), E);
   case UETT_PtrAuthTypeDiscriminator: {
     if (E->getArgumentType()->isDependentType())
       return false;

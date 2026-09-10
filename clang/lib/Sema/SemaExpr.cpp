@@ -4510,6 +4510,14 @@ bool Sema::CheckUnaryExprOrTypeTraitOperand(Expr *E,
     // diagnostics.
   }
 
+  if (ExprKind == UETT_BitWidth) {
+    QualType ExprType = E->IgnoreParens()->getType();
+    if (!ExprType->isIntegerType())
+      return true;
+
+    return false;
+  }
+
   if (ExprKind == UETT_SizeOf) {
     if (const auto *DeclRef = dyn_cast<DeclRefExpr>(E->IgnoreParens())) {
       if (const auto *PVD = dyn_cast<ParmVarDecl>(DeclRef->getFoundDecl())) {
@@ -4881,6 +4889,8 @@ Sema::CreateUnaryExprOrTypeTraitExpr(Expr *E, SourceLocation OpLoc,
   } else if (ExprKind == UETT_OpenMPRequiredSimdAlign) {
       Diag(E->getExprLoc(), diag::err_openmp_default_simd_align_expr);
       isInvalid = true;
+  } else if (ExprKind == UETT_BitWidth) {
+    isInvalid = CheckUnaryExprOrTypeTraitOperand(E, ExprKind);
   } else if (E->refersToBitField()) {  // C99 6.5.3.4p1.
     Diag(E->getExprLoc(), diag::err_sizeof_alignof_typeof_bitfield) << 0;
     isInvalid = true;
