@@ -3248,6 +3248,41 @@ ExprResult Parser::ParseRequiresExpression() {
     // Continue anyway and produce a requires expr with no requirements.
   } else {
     while (!Tok.is(tok::r_brace)) {
+      if (Tok.is(tok::kw_using)) {
+        SourceLocation DeclEnd;
+        ParsedAttributes DeclAttrs(AttrFactory);
+        ParsedAttributes DeclSpecAttrs(AttrFactory);
+
+        DeclGroupPtrTy DG =
+            ParseDeclaration(DeclaratorContext::Block, DeclEnd,
+                             DeclAttrs, DeclSpecAttrs);
+
+        if (!DG) {
+          SkipUntil(tok::semi, tok::r_brace,
+                    SkipUntilFlags::StopBeforeMatch);
+          TryConsumeToken(tok::semi);
+        }
+        if (DG) {
+          for (Decl *D : DG.get()) {
+            auto *Alias = dyn_cast<TypeAliasDecl>(D);
+            if (!Alias) {
+              Diag(D->getLocation(),
+                   diag::err_require_constant_init_failed); // placeholder for now
+              continue;
+            }
+
+            if (Alias->isInvalidDecl())
+              continue;
+
+            auto *Req =
+                Actions.BuildTypeRequirement(Alias->getTypeSourceInfo());
+            Req->setAliasDecl(Alias);
+            Requirements.push_back(Req);
+          }
+        }
+
+        continue;
+      }
       switch (Tok.getKind()) {
       case tok::l_brace: {
         // Compound requirement

@@ -236,6 +236,7 @@ public:
 private:
   llvm::PointerUnion<SubstitutionDiagnostic *, TypeSourceInfo *> Value;
   SatisfactionStatus Status;
+  TypeAliasDecl *AliasDecl = nullptr;
 public:
   friend ASTStmtReader;
   friend ASTStmtWriter;
@@ -273,6 +274,10 @@ public:
            "Attempted to get type when there has been a substitution failure.");
     return cast<TypeSourceInfo *>(Value);
   }
+
+  TypeAliasDecl *getAliasDecl() const { return AliasDecl; }
+
+  void setAliasDecl(TypeAliasDecl *D) { AliasDecl = D; }
 
   static bool classof(const Requirement *R) {
     return R->getKind() == RK_Type;

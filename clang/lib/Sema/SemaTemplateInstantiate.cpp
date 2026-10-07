@@ -2737,7 +2737,8 @@ ExprResult TemplateInstantiator::TransformRequiresTypeParams(
 
 concepts::TypeRequirement *
 TemplateInstantiator::TransformTypeRequirement(concepts::TypeRequirement *Req) {
-  if (!Req->isDependent() && !AlwaysRebuild())
+  if (!Req->getAliasDecl() &&
+      !Req->isDependent() && !AlwaysRebuild())
     return Req;
   if (Req->isSubstitutionFailure()) {
     if (AlwaysRebuild())
