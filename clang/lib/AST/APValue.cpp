@@ -344,6 +344,7 @@ APValue::APValue(const APValue &RHS)
     else
       setLValue(RHS.getLValueBase(), RHS.getLValueOffset(), NoLValuePath(),
                 RHS.isNullPointer());
+    setLValueObjectRepresentation(RHS.isLValueObjectRepresentation());
     break;
   case Array:
     MakeArray(RHS.getArrayInitializedElts(), RHS.getArraySize());
@@ -616,7 +617,8 @@ void APValue::Profile(llvm::FoldingSetNodeID &ID) const {
     ID.AddInteger(getLValueOffset().getQuantity());
     ID.AddInteger((isNullPointer() ? 1 : 0) |
                   (isLValueOnePastTheEnd() ? 2 : 0) |
-                  (hasLValuePath() ? 4 : 0));
+                  (hasLValuePath() ? 4 : 0) |
+                  (isLValueObjectRepresentation() ? 8 : 0));
     if (hasLValuePath()) {
       ID.AddInteger(getLValuePath().size());
       // For uniqueness, we only need to profile the entries corresponding
@@ -843,7 +845,20 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
     }
 
     // We have an lvalue path. Print it out nicely.
-    if (!IsReference)
+    ArrayRef<LValuePathEntry> Path = getLValuePath();
+
+    // A pointer into an object representation is printed as a byte pointer
+    // cast of the object's address, offset by the byte index.
+    bool IsObjectRep = isLValueObjectRepresentation();
+    uint64_t ByteIndex = 0;
+    if (IsObjectRep) {
+      ByteIndex = Path.back().getAsArrayIndex();
+      Path = Path.drop_back();
+      if (IsReference)
+        Out << "*((" << Ty.getNonReferenceType().stream(Policy) << " *)&";
+      else
+        Out << '(' << Ty.stream(Policy) << ")&";
+    } else if (!IsReference)
       Out << '&';
     else if (isLValueOnePastTheEnd())
       Out << "*(&";
@@ -862,7 +877,6 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
       E->printPretty(Out, nullptr, Policy);
     }
 
-    ArrayRef<LValuePathEntry> Path = getLValuePath();
     const CXXRecordDecl *CastToBase = nullptr;
     for (unsigned I = 0, N = Path.size(); I != N; ++I) {
       if (ElemTy->isRecordType()) {
@@ -890,6 +904,14 @@ void APValue::printPretty(raw_ostream &Out, const PrintingPolicy &Policy,
         Out << '[' << Path[I].getAsArrayIndex() << ']';
         ElemTy = ElemTy->castAsArrayTypeUnsafe()->getElementType();
       }
+    }
+
+    if (IsObjectRep) {
+      if (ByteIndex)
+        Out << " + " << ByteIndex;
+      if (IsReference)
+        Out << ')';
+      return;
     }
 
     // Handle formatting of one-past-the-end lvalues.
@@ -1028,6 +1050,20 @@ bool APValue::isLValueOnePastTheEnd() const {
   return ((const LV *)(const void *)&Data)->IsOnePastTheEnd;
 }
 
+bool APValue::isLValueObjectRepresentation() const {
+  assert(isLValue() && "Invalid accessor");
+  return ((const LV *)(const void *)&Data)->IsObjectRepresentationPointer;
+}
+
+void APValue::setLValueObjectRepresentation(bool IsObjectRepresentation) {
+  assert(isLValue() && "Invalid accessor");
+  assert((!IsObjectRepresentation ||
+          (hasLValuePath() && !getLValuePath().empty())) &&
+         "object representation lvalue needs a byte index path entry");
+  ((LV *)(void *)&Data)->IsObjectRepresentationPointer =
+      IsObjectRepresentation;
+}
+
 CharUnits &APValue::getLValueOffset() {
   assert(isLValue() && "Invalid accessor");
   return ((LV *)(void *)&Data)->Offset;
@@ -1065,6 +1101,7 @@ void APValue::setLValue(LValueBase B, const CharUnits &O, NoLValuePath,
   LV &LVal = *((LV *)(char *)&Data);
   LVal.Base = B;
   LVal.IsOnePastTheEnd = false;
+  LVal.IsObjectRepresentationPointer = false;
   LVal.Offset = O;
   LVal.resizePath((unsigned)-1);
   LVal.IsNullPtr = IsNullPtr;
@@ -1077,6 +1114,7 @@ APValue::setLValueUninit(LValueBase B, const CharUnits &O, unsigned Size,
   LV &LVal = *((LV *)(char *)&Data);
   LVal.Base = B;
   LVal.IsOnePastTheEnd = IsOnePastTheEnd;
+  LVal.IsObjectRepresentationPointer = false;
   LVal.Offset = O;
   LVal.IsNullPtr = IsNullPtr;
   LVal.resizePath(Size);

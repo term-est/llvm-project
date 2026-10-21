@@ -370,7 +370,7 @@ struct TypeidPointer {
   const Type *TypeInfoType;
 };
 
-enum class Storage { Int, Block, Fn, Typeid };
+enum class Storage : uint8_t { Int, Block, Fn, Typeid };
 
 /// A pointer to a memory block, live or dead.
 ///
@@ -439,7 +439,8 @@ public:
     if (isFunctionPointer())
       return P.Fn.Func == Fn.Func && P.Offset == Offset;
 
-    return P.view() == view();
+    return P.view() == view() && P.IsObjectRep == IsObjectRep &&
+           P.ObjectRepByte == ObjectRepByte;
   }
 
   bool operator!=(const Pointer &P) const { return !(P == *this); }
@@ -492,16 +493,44 @@ public:
 
   /// Restricts the scope of an array element pointer.
   [[nodiscard]] Pointer narrow() const {
-    if (!isBlockPointer())
+    if (!isBlockPointer() || IsObjectRep)
       return *this;
     return Pointer(view().narrow());
   }
 
   /// Expands a pointer to the containing array, undoing narrowing.
   [[nodiscard]] Pointer expand() const {
-    if (!isBlockPointer())
+    if (!isBlockPointer() || IsObjectRep)
       return *this;
     return Pointer(view().expand());
+  }
+
+  /// Whether this pointer points into the object representation of the
+  /// object designated by its block, base and offset, as produced by
+  /// __builtin_object_representation_pointer. The object representation
+  /// behaves like an array of bytes, indexed by getObjectRepresentationByte().
+  bool isObjectRepresentation() const { return IsObjectRep; }
+  unsigned getObjectRepresentationByte() const {
+    assert(IsObjectRep);
+    return ObjectRepByte;
+  }
+  /// Returns a pointer to byte \p Byte of the object representation of the
+  /// object this pointer designates.
+  [[nodiscard]] Pointer atObjectRepresentationByte(unsigned Byte) const {
+    assert(isBlockPointer());
+    Pointer P = *this;
+    P.IsObjectRep = true;
+    P.ObjectRepByte = Byte;
+    return P;
+  }
+  /// Returns a pointer to the object whose object representation this
+  /// pointer points into.
+  [[nodiscard]] Pointer getObjectRepresentationObject() const {
+    assert(IsObjectRep);
+    Pointer P = *this;
+    P.IsObjectRep = false;
+    P.ObjectRepByte = 0;
+    return P;
   }
 
   /// Checks if the pointer is null.
@@ -1067,6 +1096,10 @@ private:
   uint64_t Offset = 0;
 
   Storage StorageKind = Storage::Int;
+  /// See isObjectRepresentation(). Only used for block pointers.
+  bool IsObjectRep = false;
+  /// Byte index into the object representation.
+  uint32_t ObjectRepByte = 0;
   union {
     IntPointer Int;
     BlockPointer BS;

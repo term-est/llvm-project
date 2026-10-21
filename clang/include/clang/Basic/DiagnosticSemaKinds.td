@@ -13488,6 +13488,18 @@ def err_bit_cast_non_trivially_copyable : Error<
 def err_bit_cast_type_size_mismatch : Error<
   "size of '__builtin_bit_cast' source type %0 does not match destination type %1 (%2 vs %3 bytes)">;
 
+def err_builtin_object_representation_pointer_dest : Error<
+  "'__builtin_object_representation_pointer' destination type %0 must be "
+  "'char', 'unsigned char', or 'std::byte'">;
+def err_builtin_object_representation_pointer_source : Error<
+  "'__builtin_object_representation_pointer' source type %0 must be a pointer "
+  "to a non-volatile object type">;
+def err_builtin_object_representation_pointer_incomplete : Error<
+  "'__builtin_object_representation_pointer' source pointee type %0 is incomplete">;
+def err_builtin_object_representation_pointer_addr_space : Error<
+  "'__builtin_object_representation_pointer' source type %0 and destination "
+  "type %1 must have the same address space">;
+
 def err_get_vtable_pointer_incorrect_type
     : Error<"__builtin_get_vtable_pointer requires an argument of%select{| "
             "polymorphic}0 class pointer type"

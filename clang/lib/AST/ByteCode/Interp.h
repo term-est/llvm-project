@@ -1252,7 +1252,8 @@ inline bool CmpHelper<Pointer>(InterpState &S, CodePtr OpPC, CompareFn Fn) {
     return true;
   }
 
-  if (!Pointer::hasSameBase(LHS, RHS)) {
+  if (!Pointer::hasSameBase(LHS, RHS) ||
+      LHS.isObjectRepresentation() != RHS.isObjectRepresentation()) {
     const SourceInfo &Loc = S.Current->getSource(OpPC);
     S.FFDiag(Loc, diag::note_constexpr_pointer_comparison_unspecified)
         << LHS.toDiagnosticString(S.getASTContext())
@@ -1335,6 +1336,15 @@ inline bool CmpHelperEQ<Pointer>(InterpState &S, CodePtr OpPC, CompareFn Fn) {
 
   assert(!LHS.isZero());
   assert(!RHS.isZero());
+
+  // We only compare pointers into an object representation with each other.
+  if (LHS.isObjectRepresentation() != RHS.isObjectRepresentation()) {
+    const SourceInfo &Loc = S.Current->getSource(OpPC);
+    S.FFDiag(Loc, diag::note_constexpr_pointer_comparison_unspecified)
+        << LHS.toDiagnosticString(S.getASTContext())
+        << RHS.toDiagnosticString(S.getASTContext());
+    return false;
+  }
 
   if (!S.inConstantContext()) {
     if (isConstexprUnknown(LHS) || isConstexprUnknown(RHS))
@@ -2226,9 +2236,26 @@ inline bool GetPtrThisVirtBase(InterpState &S, CodePtr OpPC,
 // Load, Store, Init
 //===----------------------------------------------------------------------===//
 
+/// Pushes the byte \p Ptr points to, which is a pointer into an object
+/// representation.
+template <PrimType Name, class T = typename PrimConv<Name>::T>
+bool LoadObjectRepresentationByte(InterpState &S, CodePtr OpPC,
+                                  const Pointer &Ptr) {
+  if constexpr (Name == PT_Sint8 || Name == PT_Uint8) {
+    std::byte Byte;
+    if (!readObjectRepresentationByte(S, OpPC, Ptr, Byte))
+      return false;
+    S.Stk.push<T>(T::from(static_cast<uint8_t>(Byte)));
+    return true;
+  }
+  return Invalid(S, OpPC);
+}
+
 template <PrimType Name, class T = typename PrimConv<Name>::T>
 bool Load(InterpState &S, CodePtr OpPC) {
   const Pointer &Ptr = S.Stk.peek<Pointer>();
+  if (Ptr.isObjectRepresentation())
+    return LoadObjectRepresentationByte<Name>(S, OpPC, Ptr);
   if (!CheckLoad(S, OpPC, Ptr))
     return false;
   if (!Ptr.isBlockPointer())
@@ -2242,6 +2269,8 @@ bool Load(InterpState &S, CodePtr OpPC) {
 template <PrimType Name, class T = typename PrimConv<Name>::T>
 bool LoadPop(InterpState &S, CodePtr OpPC) {
   const Pointer &Ptr = S.Stk.pop<Pointer>();
+  if (Ptr.isObjectRepresentation())
+    return LoadObjectRepresentationByte<Name>(S, OpPC, Ptr);
   if (!CheckLoad(S, OpPC, Ptr))
     return false;
   if (!Ptr.isBlockPointer())
@@ -2578,12 +2607,24 @@ std::optional<Pointer> OffsetHelper(InterpState &S, CodePtr OpPC,
 
   assert(Ptr.isBlockPointer());
 
-  uint64_t MaxIndex = static_cast<uint64_t>(Ptr.getNumElems());
+  // A pointer into an object representation indexes an array of
+  // sizeof(object) bytes.
+  bool IsObjectRep = Ptr.isObjectRepresentation();
+  uint64_t MaxIndex;
   uint64_t Index;
-  if (Ptr.isOnePastEnd())
-    Index = MaxIndex;
-  else
-    Index = Ptr.getIndex();
+  if (IsObjectRep) {
+    MaxIndex = S.getASTContext()
+                   .getTypeSizeInChars(
+                       Ptr.getObjectRepresentationObject().getType())
+                   .getQuantity();
+    Index = Ptr.getObjectRepresentationByte();
+  } else {
+    MaxIndex = static_cast<uint64_t>(Ptr.getNumElems());
+    if (Ptr.isOnePastEnd())
+      Index = MaxIndex;
+    else
+      Index = Ptr.getIndex();
+  }
 
   bool Invalid = false;
   // Helper to report an invalid offset, computed as APSInt.
@@ -2595,7 +2636,8 @@ std::optional<Pointer> OffsetHelper(InterpState &S, CodePtr OpPC,
     APSInt NewIndex =
         (Op == ArithOp::Add) ? (APIndex + APOffset) : (APIndex - APOffset);
     S.CCEDiag(S.Current->getSource(OpPC), diag::note_constexpr_array_index)
-        << NewIndex << /*array*/ static_cast<int>(!Ptr.inArray()) << MaxIndex;
+        << NewIndex << /*array*/ static_cast<int>(!IsObjectRep && !Ptr.inArray())
+        << MaxIndex;
     Invalid = true;
   };
 
@@ -2622,7 +2664,7 @@ std::optional<Pointer> OffsetHelper(InterpState &S, CodePtr OpPC,
     }
   }
 
-  if (Invalid && (S.getLangOpts().CPlusPlus || Ptr.inArray()))
+  if (Invalid && (S.getLangOpts().CPlusPlus || IsObjectRep || Ptr.inArray()))
     return std::nullopt;
 
   // Offset is valid - compute it on unsigned.
@@ -2633,6 +2675,9 @@ std::optional<Pointer> OffsetHelper(InterpState &S, CodePtr OpPC,
     Result = WideIndex + WideOffset;
   else
     Result = WideIndex - WideOffset;
+
+  if (IsObjectRep)
+    return Ptr.atObjectRepresentationByte(static_cast<unsigned>(Result));
 
   // When the pointer is one-past-end, going back to index 0 is the only
   // useful thing we can do. Any other index has been diagnosed before and
@@ -2745,6 +2790,24 @@ inline bool SubPtr(InterpState &S, CodePtr OpPC, uint32_t ElemSize) {
     }
     // Can't represent an address-label-diff in these types.
     return false;
+  }
+
+  // Pointers into the same object representation can be subtracted.
+  if (LHS.isObjectRepresentation() || RHS.isObjectRepresentation()) {
+    if (!LHS.isObjectRepresentation() || !RHS.isObjectRepresentation() ||
+        LHS.getObjectRepresentationObject() !=
+            RHS.getObjectRepresentationObject()) {
+      S.FFDiag(S.Current->getSource(OpPC),
+               diag::note_constexpr_pointer_arith_unspecified)
+          << LHS.toDiagnosticString(S.getASTContext())
+          << RHS.toDiagnosticString(S.getASTContext());
+      return false;
+    }
+    int64_t R64 = (static_cast<int64_t>(LHS.getObjectRepresentationByte()) -
+                   static_cast<int64_t>(RHS.getObjectRepresentationByte())) /
+                  ElemSize;
+    S.Stk.push<T>(T::from(R64));
+    return true;
   }
 
   if (!Pointer::hasSameBase(LHS, RHS)) {
@@ -3451,6 +3514,10 @@ inline bool ArrayElemPtr(InterpState &S, CodePtr OpPC) {
   }
 
   if (Offset.isZero()) {
+    if (Ptr.isObjectRepresentation()) {
+      S.Stk.push<Pointer>(Ptr);
+      return true;
+    }
     if (const Descriptor *Desc = Ptr.getFieldDesc();
         Desc && Desc->isArray() && Ptr.getIndex() == 0) {
       S.Stk.push<Pointer>(Ptr.atIndex(0).narrow());
@@ -3482,6 +3549,10 @@ inline bool ArrayElemPtrPop(InterpState &S, CodePtr OpPC) {
   }
 
   if (Offset.isZero()) {
+    if (Ptr.isObjectRepresentation()) {
+      S.Stk.push<Pointer>(Ptr);
+      return true;
+    }
     if (const Descriptor *Desc = Ptr.getFieldDesc();
         Desc && Desc->isArray() && Ptr.getIndex() == 0) {
       S.Stk.push<Pointer>(Ptr.atIndex(0).narrow());
@@ -4078,6 +4149,44 @@ inline bool BitCast(InterpState &S, CodePtr OpPC) {
   if (!DoBitCastPtr(S, OpPC, FromPtr, ToPtr))
     return false;
 
+  return true;
+}
+
+/// __builtin_object_representation_pointer: turns a pointer to an object of
+/// type \p SrcPtrType's pointee into a pointer to the first byte of that
+/// object's representation.
+inline bool ObjectRepresentationPtr(InterpState &S, CodePtr OpPC,
+                                    const Type *SrcPtrType) {
+  Pointer Ptr = S.Stk.pop<Pointer>();
+  if (Ptr.isZero()) {
+    S.Stk.push<Pointer>(Ptr);
+    return true;
+  }
+  if (!Ptr.isBlockPointer())
+    return Invalid(S, OpPC);
+
+  const SourceInfo &Loc = S.Current->getSource(OpPC);
+  if (Ptr.isObjectRepresentation()) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 1;
+    return false;
+  }
+  if (Ptr.isOnePastEnd() || Ptr.isElementPastEnd() || Ptr.isPastEnd()) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 0;
+    return false;
+  }
+
+  QualType PointerTy(SrcPtrType, 0);
+  QualType ObjectTy = Ptr.getType();
+  if (!S.getASTContext().hasSameUnqualifiedType(ObjectTy,
+                                                PointerTy->getPointeeType())) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 2 << ObjectTy << PointerTy;
+    return false;
+  }
+
+  S.Stk.push<Pointer>(Ptr.atObjectRepresentationByte(0));
   return true;
 }
 

@@ -43,7 +43,8 @@ Pointer::Pointer(Block *Pointee, unsigned Base, uint64_t Offset)
 }
 
 Pointer::Pointer(const Pointer &P)
-    : Offset(P.Offset), StorageKind(P.StorageKind) {
+    : Offset(P.Offset), StorageKind(P.StorageKind), IsObjectRep(P.IsObjectRep),
+      ObjectRepByte(P.ObjectRepByte) {
   switch (StorageKind) {
   case Storage::Int:
     Int = P.Int;
@@ -62,7 +63,9 @@ Pointer::Pointer(const Pointer &P)
   }
 }
 
-Pointer::Pointer(Pointer &&P) : Offset(P.Offset), StorageKind(P.StorageKind) {
+Pointer::Pointer(Pointer &&P)
+    : Offset(P.Offset), StorageKind(P.StorageKind), IsObjectRep(P.IsObjectRep),
+      ObjectRepByte(P.ObjectRepByte) {
   switch (StorageKind) {
   case Storage::Int:
     Int = P.Int;
@@ -99,6 +102,8 @@ Pointer &Pointer::operator=(const Pointer &P) {
     if (P.isBlockPointer() && this->block() == P.block()) {
       Offset = P.Offset;
       BS.Base = P.BS.Base;
+      IsObjectRep = P.IsObjectRep;
+      ObjectRepByte = P.ObjectRepByte;
       return *this;
     }
 
@@ -111,6 +116,8 @@ Pointer &Pointer::operator=(const Pointer &P) {
 
   StorageKind = P.StorageKind;
   Offset = P.Offset;
+  IsObjectRep = P.IsObjectRep;
+  ObjectRepByte = P.ObjectRepByte;
 
   switch (StorageKind) {
   case Storage::Int:
@@ -138,6 +145,8 @@ Pointer &Pointer::operator=(Pointer &&P) {
     if (P.isBlockPointer() && this->block() == P.block()) {
       Offset = P.Offset;
       BS.Base = P.BS.Base;
+      IsObjectRep = P.IsObjectRep;
+      ObjectRepByte = P.ObjectRepByte;
       return *this;
     }
 
@@ -150,6 +159,8 @@ Pointer &Pointer::operator=(Pointer &&P) {
 
   StorageKind = P.StorageKind;
   Offset = P.Offset;
+  IsObjectRep = P.IsObjectRep;
+  ObjectRepByte = P.ObjectRepByte;
 
   switch (StorageKind) {
   case Storage::Int:
@@ -188,6 +199,24 @@ APValue Pointer::toAPValue(const ASTContext &ASTCtx) const {
                      /*OnePastTheEnd=*/false, /*IsNull=*/false);
     return APValue(FP.Func->getExpr(), CharUnits::fromQuantity(Offset), {},
                    /*OnePastTheEnd=*/false, /*IsNull=*/false);
+  }
+
+  // A pointer into an object representation: the path to the object,
+  // followed by the byte index.
+  if (IsObjectRep) {
+    APValue Object = getObjectRepresentationObject().toAPValue(ASTCtx);
+    CharUnits ByteOffset =
+        Object.getLValueOffset() + CharUnits::fromQuantity(ObjectRepByte);
+    if (!Object.hasLValuePath())
+      return APValue(Object.getLValueBase(), ByteOffset,
+                     APValue::NoLValuePath());
+    llvm::append_range(Path, Object.getLValuePath());
+    Path.push_back(APValue::LValuePathEntry::ArrayIndex(ObjectRepByte));
+    APValue Result(Object.getLValueBase(), ByteOffset, Path,
+                   /*OnePastTheEnd=*/false);
+    Result.setLValueObjectRepresentation();
+    Result.setConstexprUnknown(Object.allowConstexprUnknown());
+    return Result;
   }
 
   if (isTypeidPointer()) {
@@ -365,6 +394,13 @@ Pointer::computeOffsetForComparison(const ASTContext &ASTCtx) const {
   case Storage::Int:
     return Int.Value + Offset;
   case Storage::Block:
+    if (IsObjectRep) {
+      std::optional<size_t> ObjectOffset =
+          getObjectRepresentationObject().computeOffsetForComparison(ASTCtx);
+      if (!ObjectOffset)
+        return std::nullopt;
+      return *ObjectOffset + ObjectRepByte;
+    }
     // See below.
     break;
   case Storage::Fn:
@@ -443,6 +479,13 @@ Pointer::computeLayoutOffset(const ASTContext &ASTCtx) const {
   case Storage::Int:
     return Int.Value + Offset;
   case Storage::Block:
+    if (IsObjectRep) {
+      std::optional<size_t> ObjectOffset =
+          getObjectRepresentationObject().computeLayoutOffset(ASTCtx);
+      if (!ObjectOffset)
+        return std::nullopt;
+      return *ObjectOffset + ObjectRepByte;
+    }
     // See below.
     break;
   case Storage::Fn:

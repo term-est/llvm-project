@@ -14867,8 +14867,8 @@ TreeTransform<Derived>::TransformBuiltinObjectRepresentationPointerExpr(
   if (Sub.isInvalid())
     return ExprError();
 
-  return getDerived().RebuildBuiltinBitCastExpr(BORPE->getBeginLoc(), TSI,
-                                                Sub.get(), BORPE->getEndLoc());
+  return getDerived().RebuildBuiltinObjectRepresentationExpr(
+      BORPE->getBeginLoc(), TSI, Sub.get(), BORPE->getEndLoc());
 }
 
 template<typename Derived>

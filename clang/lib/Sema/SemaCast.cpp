@@ -3481,22 +3481,22 @@ void CastOperation::CheckBuiltinObjectRepresentationPointer() {
   ResultType = DestType;
   ValueKind = VK_PRValue;
   Kind = CK_BitCast;
-//
-//  if (!DestType->isPointerType()) {
-//    Self.Diag(OpRange.getBegin(),
-//              diag::err_builtin_object_representation_pointer_dest)
-//        << DestType << DestRange;
-//    SrcExpr = ExprError();
-//    return;
-//  }
-//
-//  if (!SrcType->isPointerType()) {
-//    Self.Diag(OpRange.getBegin(),
-//              diag::err_builtin_object_representation_pointer_source)
-//        << SrcType << SrcExpr.get()->getSourceRange();
-//    SrcExpr = ExprError();
-//    return;
-//  }
+
+  if (!SrcType->isPointerType()) {
+    Self.Diag(OpRange.getBegin(),
+              diag::err_builtin_object_representation_pointer_source)
+        << SrcType << SrcExpr.get()->getSourceRange();
+    SrcExpr = ExprError();
+    return;
+  }
+
+  if (!DestType->isPointerType()) {
+    Self.Diag(OpRange.getBegin(),
+              diag::err_builtin_object_representation_pointer_dest)
+        << DestType << DestRange;
+    SrcExpr = ExprError();
+    return;
+  }
 
   QualType SrcPointee = SrcType->getPointeeType();
   QualType DestPointee = DestType->getPointeeType();
@@ -3507,38 +3507,38 @@ void CastOperation::CheckBuiltinObjectRepresentationPointer() {
       ByteType->isSpecificBuiltinType(BuiltinType::UChar) ||
       ByteType->isStdByteType();
 
-//  if (!IsRepresentationType || !DestPointee.isConstQualified() ||
-//      DestPointee.isVolatileQualified()) {
-//    Self.Diag(OpRange.getBegin(),
-//              diag::err_builtin_object_representation_pointer_dest)
-//        << DestType << DestRange;
-//    SrcExpr = ExprError();
-//    return;
-//  }
+  if (!IsRepresentationType || !DestPointee.isConstQualified() ||
+      DestPointee.isVolatileQualified()) {
+    Self.Diag(OpRange.getBegin(),
+              diag::err_builtin_object_representation_pointer_dest)
+        << DestType << DestRange;
+    SrcExpr = ExprError();
+    return;
+  }
 
-//  if (!SrcPointee->isObjectType() || SrcPointee.isVolatileQualified()) {
-//    Self.Diag(OpRange.getBegin(),
-//              diag::err_builtin_object_representation_pointer_source)
-//        << SrcType << SrcExpr.get()->getSourceRange();
-//    SrcExpr = ExprError();
-//    return;
-//  }
+  if (!SrcPointee->isObjectType() || SrcPointee.isVolatileQualified()) {
+    Self.Diag(OpRange.getBegin(),
+              diag::err_builtin_object_representation_pointer_source)
+        << SrcType << SrcExpr.get()->getSourceRange();
+    SrcExpr = ExprError();
+    return;
+  }
 
-//  if (Self.RequireCompleteType(
-//          OpRange.getBegin(), SrcPointee,
-//          diag::err_builtin_object_representation_pointer_incomplete)) {
-//    SrcExpr = ExprError();
-//    return;
-//  }
+  if (Self.RequireCompleteType(
+          OpRange.getBegin(), SrcPointee,
+          diag::err_builtin_object_representation_pointer_incomplete)) {
+    SrcExpr = ExprError();
+    return;
+  }
 
-//  // Keep runtime lowering a true pointer bitcast.
-//  if (SrcPointee.getAddressSpace() != DestPointee.getAddressSpace()) {
-//    Self.Diag(OpRange.getBegin(),
-//              diag::err_builtin_object_representation_pointer_addr_space)
-//        << SrcType << DestType;
-//    SrcExpr = ExprError();
-//    return;
-//  }
+  // Keep runtime lowering a true pointer bitcast.
+  if (SrcPointee.getAddressSpace() != DestPointee.getAddressSpace()) {
+    Self.Diag(OpRange.getBegin(),
+              diag::err_builtin_object_representation_pointer_addr_space)
+        << SrcType << DestType;
+    SrcExpr = ExprError();
+    return;
+  }
 }
 
 /// DiagnoseCastQual - Warn whenever casts discards a qualifiers, be it either

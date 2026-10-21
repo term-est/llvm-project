@@ -17,6 +17,7 @@
 #include "Program.h"
 #include "clang/AST/Attr.h"
 #include "clang/AST/DynamicRecursiveASTVisitor.h"
+#include "clang/AST/ExprCXX.h"
 #include "llvm/Support/SaveAndRestore.h"
 
 using namespace clang;
@@ -1229,6 +1230,18 @@ bool Compiler<Emitter>::VisitCastExpr(const CastExpr *E) {
 template <class Emitter>
 bool Compiler<Emitter>::VisitBuiltinBitCastExpr(const BuiltinBitCastExpr *E) {
   return this->emitBuiltinBitCast(E);
+}
+
+template <class Emitter>
+bool Compiler<Emitter>::VisitBuiltinObjectRepresentationPointerExpr(
+    const BuiltinObjectRepresentationPointerExpr *E) {
+  const Expr *SubExpr = E->getSubExpr();
+  if (DiscardResult)
+    return this->discard(SubExpr);
+
+  if (!this->visit(SubExpr))
+    return false;
+  return this->emitObjectRepresentationPtr(SubExpr->getType().getTypePtr(), E);
 }
 
 template <class Emitter>

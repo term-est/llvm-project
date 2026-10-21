@@ -326,6 +326,25 @@ def note_constexpr_bit_cast_invalid_subtype : Note<
 def note_constexpr_bit_cast_invalid_vector : Note<
   "bit_cast involving type %0 is not allowed in a constant expression; "
   "element size %1 * element count %2 is not a multiple of the byte size %3">;
+def note_constexpr_object_representation_pointer_unsupported : Note<
+  "cannot take a pointer to the object representation of "
+  "%select{an object through a one-past-the-end pointer|"
+  "the object representation of another object|"
+  "an object of type %1 through a pointer of type %2}0 "
+  "in a constant expression">;
+def note_constexpr_object_representation_unsupported_type : Note<
+  "reading the object representation of an object of type %0 is not "
+  "supported in a constant expression">;
+def note_constexpr_object_representation_indeterminate_byte : Note<
+  "read of byte %0 of the object representation of an object of type %1, "
+  "which is indeterminate or padding, is not allowed in a constant "
+  "expression">;
+def note_constexpr_object_representation_access : Note<
+  "%sub{access_kind}0 the object representation of an object is not allowed "
+  "in a constant expression">;
+def note_constexpr_object_representation_escape : Note<
+  "%select{pointer|reference}0 into the object representation of an object is "
+  "not a constant expression">;
 def note_constexpr_bit_cast_indet_dest : Note<
   "indeterminate value can only initialize an object of type 'unsigned char'"
   "%select{, 'char',|}1 or 'std::byte'; %0 is invalid">;

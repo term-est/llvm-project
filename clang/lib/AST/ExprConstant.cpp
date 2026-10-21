@@ -44,6 +44,7 @@
 #include "clang/AST/CharUnits.h"
 #include "clang/AST/CurrentSourceLocExprScope.h"
 #include "clang/AST/Expr.h"
+#include "clang/AST/ExprCXX.h"
 #include "clang/AST/InferAlloc.h"
 #include "clang/AST/OSLog.h"
 #include "clang/AST/OptionalDiagnostic.h"
@@ -263,9 +264,16 @@ namespace {
     LLVM_PREFERRED_TYPE(bool)
     unsigned MostDerivedIsArrayElement : 1;
 
+    /// Is this a pointer into the object representation of the object
+    /// designated by all but the last entry? If so, the last entry is the
+    /// byte index, and the most-derived object is treated as an array of
+    /// sizeof(object) unsigned chars.
+    LLVM_PREFERRED_TYPE(bool)
+    unsigned IsObjectRepresentation : 1;
+
     /// The length of the path to the most-derived object of which this is a
     /// subobject.
-    unsigned MostDerivedPathLength : 28;
+    unsigned MostDerivedPathLength : 27;
 
     /// The size of the array of which the most-derived object is an element.
     /// This will always be 0 if the most-derived object is not an array
@@ -288,25 +296,39 @@ namespace {
     explicit SubobjectDesignator(QualType T)
         : Invalid(false), IsOnePastTheEnd(false),
           FirstEntryIsAnUnsizedArray(false), MostDerivedIsArrayElement(false),
-          MostDerivedPathLength(0), MostDerivedArraySize(0),
+          IsObjectRepresentation(false), MostDerivedPathLength(0),
+          MostDerivedArraySize(0),
           MostDerivedType(T.isNull() ? QualType() : T.getNonReferenceType()) {}
 
     SubobjectDesignator(const ASTContext &Ctx, const APValue &V)
         : Invalid(!V.isLValue() || !V.hasLValuePath()), IsOnePastTheEnd(false),
           FirstEntryIsAnUnsizedArray(false), MostDerivedIsArrayElement(false),
-          MostDerivedPathLength(0), MostDerivedArraySize(0) {
+          IsObjectRepresentation(false), MostDerivedPathLength(0),
+          MostDerivedArraySize(0) {
       assert(V.isLValue() && "Non-LValue used to make an LValue designator?");
       if (!Invalid) {
         IsOnePastTheEnd = V.isLValueOnePastTheEnd();
-        llvm::append_range(Entries, V.getLValuePath());
+        // The byte index of an object representation pointer is not a
+        // subobject of the object, so leave it out of the type walk.
+        ArrayRef<PathEntry> Path = V.getLValuePath();
+        bool IsObjectRep = V.isLValueObjectRepresentation();
+        if (IsObjectRep)
+          Path = Path.drop_back();
+        llvm::append_range(Entries, Path);
         if (V.getLValueBase()) {
           bool IsArray = false;
           bool FirstIsUnsizedArray = false;
           MostDerivedPathLength = findMostDerivedSubobject(
-              Ctx, V.getLValueBase(), V.getLValuePath(), MostDerivedArraySize,
+              Ctx, V.getLValueBase(), Path, MostDerivedArraySize,
               MostDerivedType, IsArray, FirstIsUnsizedArray);
           MostDerivedIsArrayElement = IsArray;
           FirstEntryIsAnUnsizedArray = FirstIsUnsizedArray;
+          if (IsObjectRep) {
+            CharUnits Size = Ctx.getTypeSizeInChars(getType(Ctx));
+            addObjectRepresentationUnchecked(
+                Ctx.UnsignedCharTy, Size.getQuantity(),
+                V.getLValuePath().back().getAsArrayIndex());
+          }
         }
       }
     }
@@ -322,6 +344,7 @@ namespace {
       if (NewLength == Entries.size())
         return;
       Entries.resize(NewLength);
+      IsObjectRepresentation = false;
 
       bool IsArray = false;
       bool FirstIsUnsizedArray = false;
@@ -334,6 +357,7 @@ namespace {
 
     void setInvalid() {
       Invalid = true;
+      IsObjectRepresentation = false;
       Entries.clear();
     }
 
@@ -393,7 +417,7 @@ namespace {
     bool checkSubobject(EvalInfo &Info, const Expr *E, CheckSubobjectKind CSK);
 
     /// Get the type of the designated object.
-    QualType getType(ASTContext &Ctx) const {
+    QualType getType(const ASTContext &Ctx) const {
       assert(!Invalid && "invalid designator has no subobject type");
       return MostDerivedPathLength == Entries.size()
                  ? MostDerivedType
@@ -445,6 +469,20 @@ namespace {
       MostDerivedType = EltTy;
       MostDerivedIsArrayElement = true;
       MostDerivedArraySize = 2;
+      MostDerivedPathLength = Entries.size();
+    }
+
+    /// Update this designator to refer to byte \p Idx of the object
+    /// representation of this object, which is \p Size bytes long.
+    void addObjectRepresentationUnchecked(QualType ByteTy, uint64_t Size,
+                                          uint64_t Idx = 0) {
+      Entries.push_back(PathEntry::ArrayIndex(Idx));
+      IsObjectRepresentation = true;
+
+      // The object representation behaves like an array of Size bytes.
+      MostDerivedType = ByteTy;
+      MostDerivedIsArrayElement = true;
+      MostDerivedArraySize = Size;
       MostDerivedPathLength = Entries.size();
     }
 
@@ -1469,6 +1507,8 @@ namespace {
         assert(!InvalidBase && "APValues can't handle invalid LValue bases");
         V = APValue(Base, Offset, Designator.Entries,
                     Designator.IsOnePastTheEnd, IsNullPtr);
+        if (Designator.IsObjectRepresentation)
+          V.setLValueObjectRepresentation();
       }
       if (AllowConstexprUnknown)
         V.setConstexprUnknown();
@@ -2212,6 +2252,14 @@ static bool CheckLValueConstantExpression(EvalInfo &Info, SourceLocation Loc,
 
   APValue::LValueBase Base = LVal.getLValueBase();
   const SubobjectDesignator &Designator = LVal.getLValueDesignator();
+
+  // A pointer into an object representation can only be used within the
+  // evaluation that created it.
+  if (!Designator.Invalid && Designator.IsObjectRepresentation) {
+    Info.FFDiag(Loc, diag::note_constexpr_object_representation_escape)
+        << IsReferenceType;
+    return false;
+  }
 
   const Expr *BaseE = Base.dyn_cast<const Expr *>();
   const ValueDecl *BaseVD = Base.dyn_cast<const ValueDecl*>();
@@ -4576,6 +4624,18 @@ static unsigned FindDesignatorMismatch(QualType ObjType,
                                        bool &WasArrayIndex) {
   unsigned I = 0, N = std::min(A.Entries.size(), B.Entries.size());
   for (/**/; I != N; ++I) {
+    // The byte index of an object representation pointer is an array index
+    // into the object representation, not a subobject of the object.
+    bool AIsByte = A.IsObjectRepresentation && I == A.Entries.size() - 1;
+    bool BIsByte = B.IsObjectRepresentation && I == B.Entries.size() - 1;
+    if (AIsByte || BIsByte) {
+      if (AIsByte != BIsByte ||
+          A.Entries[I].getAsArrayIndex() != B.Entries[I].getAsArrayIndex()) {
+        WasArrayIndex = true;
+        return I;
+      }
+      continue;
+    }
     if (!ObjType.isNull() &&
         (ObjType->isArrayType() || ObjType->isAnyComplexType())) {
       // Next subobject is an array element.
@@ -4633,6 +4693,21 @@ static CompleteObject findCompleteObject(EvalInfo &Info, const Expr *E,
   if (LVal.InvalidBase) {
     Info.FFDiag(E);
     return CompleteObject();
+  }
+
+  // Reads of an object representation are handled by
+  // handleObjectRepresentationRead, and a dereference only needs the
+  // underlying object to exist; no other access is permitted.
+  if (!LVal.Designator.Invalid && LVal.Designator.IsObjectRepresentation) {
+    if (AK != AK_Dereference) {
+      Info.FFDiag(E, diag::note_constexpr_object_representation_access) << AK;
+      return CompleteObject();
+    }
+    LValue ObjectLVal = LVal;
+    ObjectLVal.Designator.truncate(Info.Ctx, ObjectLVal.Base,
+                                   LVal.Designator.Entries.size() - 1);
+    return findCompleteObject(Info, E, AK, ObjectLVal,
+                              ObjectLVal.Designator.getType(Info.Ctx));
   }
 
   if (!LVal.Base) {
@@ -4956,12 +5031,19 @@ static CompleteObject findCompleteObject(EvalInfo &Info, const Expr *E,
 /// \param WantObjectRepresentation - If true, we're looking for the object
 ///               representation rather than the value, and in particular,
 ///               there is no requirement that the result be fully initialized.
+static bool handleObjectRepresentationRead(EvalInfo &Info, const Expr *Conv,
+                                           QualType Type, const LValue &LVal,
+                                           APValue &RVal);
+
 static bool
 handleLValueToRValueConversion(EvalInfo &Info, const Expr *Conv, QualType Type,
                                const LValue &LVal, APValue &RVal,
                                bool WantObjectRepresentation = false) {
   if (LVal.Designator.Invalid)
     return false;
+
+  if (LVal.Designator.IsObjectRepresentation)
+    return handleObjectRepresentationRead(Info, Conv, Type, LVal, RVal);
 
   // Check for special cases where there is no existing APValue to look at.
   const Expr *Base = LVal.Base.dyn_cast<const Expr*>();
@@ -7941,13 +8023,13 @@ public:
 class APValueToBufferConverter {
   EvalInfo &Info;
   BitCastBuffer Buffer;
-  const CastExpr *BCE;
+  SourceLocation Loc;
 
   APValueToBufferConverter(EvalInfo &Info, CharUnits ObjectWidth,
-                           const CastExpr *BCE)
+                           SourceLocation Loc)
       : Info(Info),
         Buffer(ObjectWidth, Info.Ctx.getTargetInfo().isLittleEndian()),
-        BCE(BCE) {}
+        Loc(Loc) {}
 
   bool visit(const APValue &Val, QualType Ty) {
     return visit(Val, Ty, CharUnits::fromQuantity(0));
@@ -7989,9 +8071,7 @@ class APValueToBufferConverter {
     case APValue::Union:
     case APValue::MemberPointer:
     case APValue::AddrLabelDiff: {
-      Info.FFDiag(BCE->getBeginLoc(),
-                  diag::note_constexpr_bit_cast_unsupported_type)
-          << Ty;
+      Info.FFDiag(Loc, diag::note_constexpr_bit_cast_unsupported_type) << Ty;
       return false;
     }
     }
@@ -8023,8 +8103,7 @@ class APValueToBufferConverter {
     unsigned FieldIdx = 0;
     for (FieldDecl *FD : RD->fields()) {
       if (FD->isBitField()) {
-        Info.FFDiag(BCE->getBeginLoc(),
-                    diag::note_constexpr_bit_cast_unsupported_bitfield);
+        Info.FFDiag(Loc, diag::note_constexpr_bit_cast_unsupported_bitfield);
         return false;
       }
 
@@ -8160,8 +8239,21 @@ public:
   static std::optional<BitCastBuffer>
   convert(EvalInfo &Info, const APValue &Src, const CastExpr *BCE) {
     CharUnits DstSize = Info.Ctx.getTypeSizeInChars(BCE->getType());
-    APValueToBufferConverter Converter(Info, DstSize, BCE);
+    APValueToBufferConverter Converter(Info, DstSize, BCE->getBeginLoc());
     if (!Converter.visit(Src, BCE->getSubExpr()->getType()))
+      return std::nullopt;
+    return Converter.Buffer;
+  }
+
+  /// Produce the object representation of \p Src, an object of type
+  /// \p SrcTy.
+  static std::optional<BitCastBuffer> convert(EvalInfo &Info,
+                                              const APValue &Src,
+                                              QualType SrcTy,
+                                              SourceLocation Loc) {
+    CharUnits Size = Info.Ctx.getTypeSizeInChars(SrcTy);
+    APValueToBufferConverter Converter(Info, Size, Loc);
+    if (!Converter.visit(Src, SrcTy))
       return std::nullopt;
     return Converter.Buffer;
   }
@@ -8582,6 +8674,70 @@ static bool handleLValueToRValueBitCast(EvalInfo &Info, APValue &DestValue,
 
   return handleRValueToRValueBitCast(Info, DestValue, SourceRValue, BCE);
 }
+
+} // namespace
+
+/// Read one byte through a pointer produced by
+/// __builtin_object_representation_pointer: compute the object
+/// representation of the underlying object the same way __builtin_bit_cast
+/// does, and extract the designated byte.
+static bool handleObjectRepresentationRead(EvalInfo &Info, const Expr *Conv,
+                                           QualType Type, const LValue &LVal,
+                                           APValue &RVal) {
+  assert(CHAR_BIT == 8 && Info.Ctx.getTargetInfo().getCharWidth() == 8 &&
+         "no host or target supports non 8-bit chars");
+  const SubobjectDesignator &Designator = LVal.Designator;
+  assert(!Designator.Invalid && Designator.IsObjectRepresentation);
+
+  if (Designator.isOnePastTheEnd()) {
+    Info.FFDiag(Conv, diag::note_constexpr_access_past_end) << AK_Read;
+    return false;
+  }
+
+  // Form an lvalue designating the object itself.
+  uint64_t ByteIndex = Designator.Entries.back().getAsArrayIndex();
+  LValue ObjectLVal = LVal;
+  ObjectLVal.Designator.truncate(Info.Ctx, ObjectLVal.Base,
+                                 Designator.Entries.size() - 1);
+  ObjectLVal.Offset -= CharUnits::fromQuantity(ByteIndex);
+  QualType ObjectTy = ObjectLVal.Designator.getType(Info.Ctx);
+
+  if (!checkBitCastConstexprEligibilityType(Conv->getExprLoc(), ObjectTy,
+                                            /*Info=*/nullptr, Info.Ctx,
+                                            /*CheckingDest=*/false)) {
+    Info.FFDiag(Conv, diag::note_constexpr_object_representation_unsupported_type)
+        << ObjectTy;
+    return false;
+  }
+
+  APValue ObjectValue;
+  if (!handleLValueToRValueConversion(Info, Conv, ObjectTy.withConst(),
+                                      ObjectLVal, ObjectValue,
+                                      /*WantObjectRepresentation=*/true))
+    return false;
+
+  std::optional<BitCastBuffer> Buffer = APValueToBufferConverter::convert(
+      Info, ObjectValue, ObjectTy, Conv->getExprLoc());
+  if (!Buffer)
+    return false;
+
+  SmallVector<unsigned char, 1> Byte;
+  if (!Buffer->readObject(CharUnits::fromQuantity(ByteIndex),
+                          CharUnits::One(), Byte)) {
+    Info.FFDiag(Conv,
+                diag::note_constexpr_object_representation_indeterminate_byte)
+        << ByteIndex << ObjectTy;
+    return false;
+  }
+
+  APSInt Val(Info.Ctx.getTypeSize(Type),
+             !Type->isSignedIntegerOrEnumerationType());
+  Val = Byte[0];
+  RVal = APValue(Val);
+  return true;
+}
+
+namespace {
 
 template <class Derived>
 class ExprEvaluatorBase
@@ -10100,6 +10256,8 @@ public:
 
   bool VisitBinaryOperator(const BinaryOperator *E);
   bool VisitCastExpr(const CastExpr* E);
+  bool VisitBuiltinObjectRepresentationPointerExpr(
+      const BuiltinObjectRepresentationPointerExpr *E);
   bool VisitUnaryAddrOf(const UnaryOperator *E);
   bool VisitObjCStringLiteral(const ObjCStringLiteral *E)
       { return Success(E); }
@@ -10270,6 +10428,48 @@ static bool IsDeclSourceLocationCurrent(const FunctionDecl *FD) {
 
   const IdentifierInfo *ClassII = RD->getIdentifier();
   return RD->isInStdNamespace() && ClassII && ClassII->isStr("source_location");
+}
+
+bool PointerExprEvaluator::VisitBuiltinObjectRepresentationPointerExpr(
+    const BuiltinObjectRepresentationPointerExpr *E) {
+  const Expr *SubExpr = E->getSubExpr();
+  if (!evaluatePointer(SubExpr, Result))
+    return false;
+
+  if (Result.isNullPointer()) {
+    Result.setNull(Info.Ctx, E->getType());
+    return true;
+  }
+
+  SubobjectDesignator &Designator = Result.Designator;
+  if (Result.InvalidBase || Designator.Invalid)
+    return Error(E);
+
+  if (Designator.IsObjectRepresentation) {
+    Info.FFDiag(E, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 1;
+    return false;
+  }
+  if (Designator.isOnePastTheEnd()) {
+    Info.FFDiag(E, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 0;
+    return false;
+  }
+
+  QualType ObjectTy = Designator.getType(Info.Ctx);
+  QualType PointerTy = SubExpr->getType();
+  if (!Info.Ctx.hasSameUnqualifiedType(ObjectTy, PointerTy->getPointeeType())) {
+    Info.FFDiag(E, diag::note_constexpr_object_representation_pointer_unsupported)
+        << 2 << ObjectTy << PointerTy;
+    return false;
+  }
+
+  CharUnits Size;
+  if (!HandleSizeof(Info, E->getExprLoc(), ObjectTy, Size))
+    return false;
+  Designator.addObjectRepresentationUnchecked(Info.Ctx.UnsignedCharTy,
+                                              Size.getQuantity());
+  return true;
 }
 
 bool PointerExprEvaluator::VisitCastExpr(const CastExpr *E) {
@@ -22716,6 +22916,9 @@ static ICEDiag CheckICE(const Expr* E, const ASTContext &Ctx) {
       return ICEDiag(IK_NotICE, E->getBeginLoc());
     return CheckICE(cast<CastExpr>(E)->getSubExpr(), Ctx);
   }
+  case Expr::BuiltinObjectRepresentationPointerExprClass:
+    // Produces a pointer, which is never an integer constant expression.
+    return ICEDiag(IK_NotICE, E->getBeginLoc());
   }
 
   llvm_unreachable("Invalid StmtClass!");

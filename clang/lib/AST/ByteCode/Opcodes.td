@@ -1025,6 +1025,9 @@ def BitCastPrim : Opcode {
 
 def BitCast : Opcode;
 
+// [Pointer] -> [Pointer]
+def ObjectRepresentationPtr : Opcode { let Args = [ArgTypePtr]; }
+
 def GetTypeid : SuccessOpcode {
   let Args = [ArgTypePtr, ArgTypePtr];
 }

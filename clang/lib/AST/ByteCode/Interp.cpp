@@ -900,6 +900,13 @@ bool CheckLoad(InterpState &S, CodePtr OpPC, const Pointer &Ptr,
   // Block pointers are the only ones we can actually read from.
   if (!Ptr.isBlockPointer())
     return false;
+  // Reads of an object representation are handled by the load opcodes.
+  if (Ptr.isObjectRepresentation()) {
+    S.FFDiag(S.Current->getSource(OpPC),
+             diag::note_constexpr_object_representation_access)
+        << AK;
+    return false;
+  }
 
   if (!Ptr.block()->isAccessible()) {
     if (!CheckLive(S, OpPC, Ptr, AK))
@@ -967,6 +974,12 @@ bool CheckFinalLoad(InterpState &S, CodePtr OpPC, const Pointer &Ptr) {
   assert(!Ptr.isZero());
   if (!Ptr.isBlockPointer())
     return false;
+  if (Ptr.isObjectRepresentation()) {
+    S.FFDiag(S.Current->getSource(OpPC),
+             diag::note_constexpr_object_representation_access)
+        << AK_Read;
+    return false;
+  }
 
   if (!Ptr.block()->isAccessible()) {
     if (!CheckLive(S, OpPC, Ptr, AK_Read))
@@ -1000,6 +1013,12 @@ bool CheckStore(InterpState &S, CodePtr OpPC, const Pointer &Ptr,
                 bool WillBeActivated) {
   if (!Ptr.isBlockPointer() || Ptr.isZero())
     return false;
+  if (Ptr.isObjectRepresentation()) {
+    S.FFDiag(S.Current->getSource(OpPC),
+             diag::note_constexpr_object_representation_access)
+        << AK_Assign;
+    return false;
+  }
 
   if (!Ptr.block()->isAccessible()) {
     if (!CheckLive(S, OpPC, Ptr, AK_Assign))

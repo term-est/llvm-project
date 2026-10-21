@@ -575,6 +575,12 @@ public:
     return const_cast<APValue*>(this)->getLValueOffset();
   }
   bool isLValueOnePastTheEnd() const;
+  /// Whether this lvalue points into the object representation of the
+  /// object designated by all but the last entry of its path, as produced
+  /// by __builtin_object_representation_pointer. The last path entry is then
+  /// the byte index into that object representation.
+  bool isLValueObjectRepresentation() const;
+  void setLValueObjectRepresentation(bool IsObjectRepresentation = true);
   bool hasLValuePath() const;
   ArrayRef<LValuePathEntry> getLValuePath() const;
   unsigned getLValueCallIndex() const;

@@ -37,6 +37,11 @@ bool readPointerToBuffer(const Context &Ctx, const Pointer &FromPtr,
 bool DoMemcpy(InterpState &S, CodePtr OpPC, const Pointer &SrcPtr,
               const Pointer &DestPtr, Bits Size);
 
+/// Read the byte that \p Ptr, a pointer into an object representation,
+/// points to.
+bool readObjectRepresentationByte(InterpState &S, CodePtr OpPC,
+                                  const Pointer &Ptr, std::byte &Byte);
+
 } // namespace interp
 } // namespace clang
 

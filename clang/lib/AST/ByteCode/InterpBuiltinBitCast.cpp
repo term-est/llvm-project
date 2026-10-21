@@ -12,6 +12,7 @@
 #include "Context.h"
 #include "Floating.h"
 #include "Integral.h"
+#include "Interp.h"
 #include "InterpState.h"
 #include "MemberPointer.h"
 #include "Pointer.h"
@@ -361,6 +362,101 @@ bool clang::interp::readPointerToBuffer(const Context &Ctx,
         return Result::Success;
       },
       false);
+}
+
+/// Whether the object representation of an object of type \p T can be read
+/// in a constant expression. This mirrors CheckBitcastType, but doesn't
+/// diagnose.
+static bool canReadObjectRepresentation(const ASTContext &ASTCtx, QualType T) {
+  T = T.getCanonicalType();
+
+  if (T->isUnionType() || T->isPointerType() || T->isMemberPointerType() ||
+      T->isBlockPointerType() || T.isVolatileQualified())
+    return false;
+
+  if (const RecordDecl *RD = T->getAsRecordDecl()) {
+    if (const auto *CXXRD = dyn_cast<CXXRecordDecl>(RD)) {
+      for (const CXXBaseSpecifier &BS : CXXRD->bases())
+        if (!canReadObjectRepresentation(ASTCtx, BS.getType()))
+          return false;
+    }
+    for (const FieldDecl *FD : RD->fields()) {
+      if (FD->getType()->isReferenceType() ||
+          !canReadObjectRepresentation(ASTCtx, FD->getType()))
+        return false;
+    }
+  }
+
+  if (T->isArrayType())
+    return canReadObjectRepresentation(ASTCtx, ASTCtx.getBaseElementType(T));
+
+  if (const auto *VT = T->getAs<VectorType>()) {
+    QualType EltTy = VT->getElementType();
+    unsigned EltSize =
+        VT->isPackedVectorBoolType(ASTCtx) ? 1 : ASTCtx.getTypeSize(EltTy);
+    if ((VT->getNumElements() * EltSize) % ASTCtx.getCharWidth() != 0)
+      return false;
+    if (EltTy->isRealFloatingType() &&
+        &ASTCtx.getFloatTypeSemantics(EltTy) == &APFloat::x87DoubleExtended())
+      return false;
+  }
+
+  return true;
+}
+
+bool clang::interp::readObjectRepresentationByte(InterpState &S,
+                                                 CodePtr OpPC,
+                                                 const Pointer &Ptr,
+                                                 std::byte &Byte) {
+  assert(Ptr.isObjectRepresentation());
+  const ASTContext &ASTCtx = S.getASTContext();
+  const SourceInfo &Loc = S.Current->getSource(OpPC);
+
+  Pointer Object = Ptr.getObjectRepresentationObject();
+  QualType ObjectTy = Object.getType();
+  uint64_t Size = ASTCtx.getTypeSizeInChars(ObjectTy).getQuantity();
+  unsigned Index = Ptr.getObjectRepresentationByte();
+  if (Index >= Size) {
+    S.FFDiag(Loc, diag::note_constexpr_access_past_end) << AK_Read;
+    return false;
+  }
+
+  if (!Object.block()->isAccessible()) {
+    if (!CheckLive(S, OpPC, Object, AK_Read))
+      return false;
+    if (!CheckExtern(S, OpPC, Object))
+      return false;
+    if (!CheckDummy(S, OpPC, Object.block(), AK_Read))
+      return false;
+  }
+
+  if (!canReadObjectRepresentation(ASTCtx, ObjectTy)) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_unsupported_type)
+        << ObjectTy;
+    return false;
+  }
+
+  BitcastBuffer Buffer(Bits(ASTCtx.toBits(CharUnits::fromQuantity(Size))));
+  if (!readPointerToBuffer(S.getContext(), Object, Buffer,
+                           /*ReturnOnUninit=*/false)) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_unsupported_type)
+        << ObjectTy;
+    return false;
+  }
+
+  Bits ByteBits(ASTCtx.getCharWidth());
+  Bits Start(Index * ByteBits.getQuantity());
+  if (!Buffer.rangeInitialized(Start, ByteBits)) {
+    S.FFDiag(Loc, diag::note_constexpr_object_representation_indeterminate_byte)
+        << Index << ObjectTy;
+    return false;
+  }
+
+  Endian TargetEndianness =
+      ASTCtx.getTargetInfo().isLittleEndian() ? Endian::Little : Endian::Big;
+  auto B = Buffer.copyBits(Start, ByteBits, ByteBits, TargetEndianness);
+  Byte = B[0];
+  return true;
 }
 
 bool clang::interp::DoBitCast(InterpState &S, CodePtr OpPC, const Pointer &Ptr,
